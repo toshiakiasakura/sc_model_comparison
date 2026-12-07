@@ -91,9 +91,9 @@ The analysis pipeline consists of Jupyter notebooks in `src/` that must be run s
      `refit_unconverged!(key)` refits failing chains with 4,000 and then 8,000 draws.
 
 3. **Meta-Regression Analysis** (`src/3j_meta_reg.ipynb`):
-   - Summarises each fit (means, WAIC, convergence) in `dt_intermediate/fit_summary.csv`.
+   - Summarises each fit (means, WAIC, PSIS-LOO, pseudo-BMA+ weights, convergence) in `dt_intermediate/fit_summary.csv`.
      After any refit, rebuild it with `read_master_with_fit_summary(; update_data = true)`.
-   - Performs meta-analysis across surveys using WAIC weights
+   - Performs meta-analysis across surveys using pseudo-BMA+ weights (PSIS-LOO)
    - Compares different model specifications via fractional multinomial logit
    - The combined "Danon 2013" and "Leung 2017" sets are excluded (`filter_surveys`);
      their paper/online subsets are analysed instead.
@@ -156,7 +156,7 @@ The software expects standardized survey data files with the following formats:
 #### Bootstrap Results (`dt_intermediate_bootstrap/`)
 These files are not uploaded because of their size.
 - **JLD2 files** (`comix2_*samples_*repeat.jld2`): Bootstrap resampling results
-- **CSV files** (`comix2_waic_weights_boot.csv`): Model weights and comparison statistics
+- **CSV files** (`comix2_model_weights_boot.csv`): Model weights and comparison statistics
 
 #### Figures (`fig/`)
 - PNG files: Publication-ready figures
@@ -175,7 +175,7 @@ src/                          <- Analysis notebooks and Julia source files
   degree_dist.jl              <- DegreeDist struct + PDF/CCDF plotting
   turing_models.jl            <- Turing.jl @model definitions
   turing_utils.jl             <- Parameter extraction from MCMC chains, convergence check
-  fit_utils.jl                <- Fitting/refitting, WAIC, EVI estimation, meta-regression plotting
+  fit_utils.jl                <- Fitting/refitting, WAIC, PSIS-LOO, EVI estimation, meta-regression plotting
   plot_utils.jl               <- Additional plotting utilities
   data_setup.jl               <- Raw data loading and preprocessing (included separately)
   comix2_utils.jl             <- CoMix2 simulation, bootstrap, convolution and age-block analyses

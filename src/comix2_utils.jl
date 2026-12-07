@@ -1037,10 +1037,10 @@ end
 
 """
 Note:
-- Data is from `../dt_intermediate_bootstrap/comix2_waic_weights.csv`
+- Data is from `../dt_intermediate_bootstrap/comix2_model_weights_boot.csv`
 """
-function fit_pred_df_sample_size_boot(df_boot, DF)
-	df_boot_tab = unstack(df_boot, :key, :model, :weight_waic)
+function fit_pred_df_sample_size_boot(df_boot, DF; col_weight = :weight_pbma)
+	df_boot_tab = unstack(df_boot, :key, :model, col_weight)
 	df_boot_tab = leftjoin(df_boot_tab,
 		unique(df_boot[:, [:key, :sample_size]]), on = :key)
 
@@ -1053,9 +1053,10 @@ function fit_pred_df_sample_size_boot(df_boot, DF)
 	return df_pred_boot
 end
 
-function plot_sample_size_and_best_model(df_pred, df_mer_nh, df_pred_boot, df_boot)
+function plot_sample_size_and_best_model(df_pred, df_mer_nh, df_pred_boot, df_boot;
+	col_weight = :weight_pbma)
 	xticks_ = ([1, 2, 3, 4, 5], ["10", "100", "1000", "10,000", "100,000"])
-	pl1 = plot(xlabel = "", ylabel = "WAIC weight",
+	pl1 = plot(xlabel = "", ylabel = "Pseudo-BMA+ weight",
 		xticks = xticks_, legend = (0.8, 0.5))
 	colors = [7, 6, 13]
 	colors_reshape = reshape(colors, 1, :)
@@ -1065,14 +1066,15 @@ function plot_sample_size_and_best_model(df_pred, df_mer_nh, df_pred_boot, df_bo
 			label = model_abbr[model_names[i]],
 			color = colors[i], lw = 2.0)
 	end
-	@with df_mer_nh scatter!(pl1, log10.(:n_sample), :weight_waic, group = :model_abbr,
+	scatter!(pl1, log10.(df_mer_nh[:, :n_sample]), df_mer_nh[:, col_weight],
+		group = df_mer_nh[:, :model_abbr],
 		colour = colors_reshape, label = "",
 		markerstrokewidth = 0.4)
 
 	# Ticks at the simulated sample sizes, with thousands separators.
 	ss = sort(unique(df_boot[:, :n_sample]))
 	fmt_ss(n) = replace(string(Int(n)), r"(?<=\d)(?=(\d{3})+$)" => ",")
-	pl2 = plot(xlabel = "sample size", ylabel = "WAIC weight",
+	pl2 = plot(xlabel = "sample size", ylabel = "Pseudo-BMA+ weight",
 		xticks = (log10.(ss), fmt_ss.(ss)), xlim = xlims(pl1), legend = nothing)
 	for i in 1:3
 		model_name = model_names[i]
@@ -1085,7 +1087,7 @@ function plot_sample_size_and_best_model(df_pred, df_mer_nh, df_pred_boot, df_bo
 	for (i, model_name) in enumerate(model_names)
 		df_model = @subset(df_boot, :model .== model_name)
 		offset = (i - 2) * offset_scale
-		scatter!(pl2, log10.(df_model[:, :n_sample]) .+ offset, df_model[:, :weight_waic],
+		scatter!(pl2, log10.(df_model[:, :n_sample]) .+ offset, df_model[:, col_weight],
 			color = colors[i], label = "", alpha = 0.4,
 			markersize = 3, markerstrokewidth = 0.4)
 	end

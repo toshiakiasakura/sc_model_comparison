@@ -28,6 +28,7 @@ end
 function summarise_res_one_strat(res::Dict, strat, key)
 	model_names = get_model_names()
 	df_tmp = DataFrame()
+	elpds = Vector{Float64}[]
 	for model_name in model_names
 		dd = res["dds"][strat]
 		chn = res["chns_$strat"][model_name]
@@ -49,14 +50,21 @@ function summarise_res_one_strat(res::Dict, strat, key)
 			mean_l, mean_u = quantile(mean_set, [0.025, 0.975])
 		end
 		waic_ = calc_waic(dists, dd)
+		elpd_j, k_j = calc_loo_pointwise(dists, dd)
+		push!(elpds, elpd_j)
+		elpd_loo = sum(elpd_j .* dd.y)
 		r = DataFrame(key = key, strat = strat, model = model_name,
 			n_sample = n_sample,
 			mean_raw = mean_raw, mean = mean_, mean_l = mean_l, mean_u = mean_u,
-			waic = waic_, converged = is_chains_converged(chn),
+			waic = waic_, elpd_loo = elpd_loo, looic = -2 * elpd_loo,
+			pareto_k_max = maximum(k_j), n_k_high = sum(dd.y[k_j .> 0.7]),
+			converged = is_chains_converged(chn),
 		)
 
 		df_tmp = vcat(df_tmp, r)
 	end
+	dd = res["dds"][strat]
+	df_tmp[!, :weight_pbma] = calc_pseudo_bma_plus(hcat(elpds...), dd.y)
 	return df_tmp
 end
 
@@ -95,6 +103,49 @@ function calc_waic(dists::Vector{T}, dd::DegreeDist
 		p_waic += p_waic1 * dd.y[i]
 	end
 	return -2 * (lppd - p_waic)
+end
+
+"""PSIS-LOO pointwise elpd for each unique degree in `dd`.
+
+Respondents with the same degree share the same pointwise log-likelihood, so
+PSIS is run once per unique degree (as in `calc_waic`).
+
+Returns:
+- `elpd`: elpd_loo per respondent with degree `dd.x[j]`.
+- `k`: Pareto shape per unique degree (k > 0.7 means PSIS-LOO is unreliable).
+"""
+function calc_loo_pointwise(dists::Vector{T}, dd::DegreeDist
+) where {T <: DiscreteUnivariateDistribution}
+	ll = hcat([logpdf.(dists, x) for x in dd.x]...)  # (draws, unique degrees)
+	n_draw, n_x = size(ll)
+	# (draws, chains, parameters); a single chain
+	r = psis(reshape(-ll, n_draw, 1, n_x); warn = false)
+	log_w = reshape(r.log_weights, n_draw, n_x)
+	elpd = [logsumexp(ll[:, j] .+ log_w[:, j]) for j in 1:n_x]
+	return elpd, r.pareto_shape
+end
+
+"""Pseudo-BMA+ weights (Yao et al. 2018, Bayesian Analysis 13:917).
+
+The Bayesian bootstrap draws Dirichlet(1, ..., 1) weights over the n respondents.
+Respondents sharing a degree have the same elpd, so summing their Dirichlet
+weights gives a Gamma(count) draw per unique degree.
+
+Args:
+- `elpd`: pointwise elpd_loo, (unique degrees, models).
+- `counts`: number of respondents for each unique degree.
+"""
+function calc_pseudo_bma_plus(elpd::Matrix{Float64}, counts::Vector{<:Integer};
+	B = 1000, seed = 1234)::Vector{Float64}
+	rng = MersenneTwister(seed)
+	n = sum(counts)
+	w = zeros(size(elpd, 2))
+	for _ in 1:B
+		g = [rand(rng, Gamma(c, 1.0)) for c in counts]
+		z = n .* (elpd' * (g ./ sum(g)))
+		w .+= softmax(z)
+	end
+	return w ./ B
 end
 
 """Add waic_weight for data frame.
@@ -293,14 +344,14 @@ end
 #############################################
 ##### Meta-regression-related functions #####
 #############################################
-function prep_fmnl_vars(df_res::DataFrame)
+function prep_fmnl_vars(df_res::DataFrame; col_weight = :weight_pbma)
 	df_master = read_survey_master_data()
 	add_vis_cols_to_master!(df_master)
 	df_mas = @select(df_master, :key, :group_c, :mode, :cutoff_less90);
 	clean_survey_key_names!(df_mas)
 
 	df_res_nhm = @subset(df_res, :strat .== "non-home")
-	df_ana = prepare_ana_for_fmnl(df_res_nhm)
+	df_ana = prepare_ana_for_fmnl(df_res_nhm; col_weight = col_weight)
 	df_ana = leftjoin(df_ana, df_mas, on = :key);
 
 	@transform!(df_ana,
@@ -317,8 +368,8 @@ function prep_fmnl_vars(df_res::DataFrame)
 	return df_ana
 end
 
-function prepare_ana_for_fmnl(df_mer_nh)
-	df_ana = unstack(df_mer_nh, :key, :model, :weight_waic)
+function prepare_ana_for_fmnl(df_mer_nh; col_weight = :weight_pbma)
+	df_ana = unstack(df_mer_nh, :key, :model, col_weight)
 	df_ana = leftjoin(df_ana,
 		unique(df_mer_nh, [:key])[:, [:key, :n_sample]],
 		on = :key)
@@ -354,8 +405,9 @@ end
 Args:
 - df_ana: long-format of dataframe containing `key`, `model` nad `weight_waic`.
 """
-function create_stacked_bar_weights(df_ana::DataFrame, models, df_n_obs::DataFrame)
-	df_tab = unstack(df_ana, :key, :model, :weight_waic)
+function create_stacked_bar_weights(df_ana::DataFrame, models, df_n_obs::DataFrame;
+	col_weight = :weight_pbma)
+	df_tab = unstack(df_ana, :key, :model, col_weight)
 	df_tab_cum = create_tab_cum(df_tab, models)
 	df_tab_cum = leftjoin(df_tab_cum, df_n_obs, on = :key)
 	check_keys_in_obs(df_tab_cum)
@@ -381,7 +433,7 @@ function align_rows_by_key(df::DataFrame, keys)::DataFrame
 	return df[[findfirst(==(k), df[:, :key]) for k in keys], :]
 end
 
-"""Sort `df_ana` in the row order of the WAIC bar panels
+"""Sort `df_ana` in the row order of the model-weight bar panels
 (`create_stacked_bar_weights` sorts by the number of non-home answers in `df_obs`,
 which is the fitted sample size; "all" also keeps answers with missing cnt_home).
 """
@@ -503,7 +555,7 @@ function plot_stacked_bar(tab::DataFrame, stacked_cols::Vector;
 	legend = (1.15, 0.9),
 	title = "",
 	labels = nothing,
-	xlabel = "WAIC weight (%)",
+	xlabel = "Pseudo-BMA+ weight (%)",
 	kwds...,
 )::Plots.Plot
 	yticks_ = (1:nrow(tab), tab[:, col_ytick])
