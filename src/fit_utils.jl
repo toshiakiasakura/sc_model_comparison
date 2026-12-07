@@ -64,8 +64,35 @@ function summarise_res_one_strat(res::Dict, strat, key)
 		df_tmp = vcat(df_tmp, r)
 	end
 	dd = res["dds"][strat]
-	df_tmp[!, :weight_pbma] = calc_pseudo_bma_plus(hcat(elpds...), dd.y)
+	elpd_mat = hcat(elpds...)
+	df_tmp[!, :weight_pbma] = calc_pseudo_bma_plus(elpd_mat, dd.y)
+	elpd_diff, se_diff = calc_elpd_diff(elpd_mat, dd.y)
+	df_tmp[!, :elpd_diff] = elpd_diff
+	df_tmp[!, :se_elpd_diff] = se_diff
 	return df_tmp
+end
+
+"""elpd_loo difference of each model from the best (highest elpd_loo) model,
+with its standard error as in `loo::loo_compare` (Vehtari et al. 2017):
+`se = sqrt(n * var(d_i))` over respondents, where `d_i` is the pointwise
+difference. The best model has difference and SE of 0.
+
+Args:
+- `elpd`: pointwise elpd_loo, (unique degrees, models).
+- `counts`: number of respondents for each unique degree.
+"""
+function calc_elpd_diff(elpd::Matrix{Float64}, counts::Vector{<:Integer})
+	n = sum(counts)
+	i_best = argmax(elpd' * counts)
+	diffs = zeros(size(elpd, 2))
+	ses = zeros(size(elpd, 2))
+	for k in axes(elpd, 2)
+		d = elpd[:, k] .- elpd[:, i_best]
+		m = sum(counts .* d) / n
+		diffs[k] = n * m
+		ses[k] = sqrt(n * sum(counts .* (d .- m) .^ 2) / (n - 1))
+	end
+	return diffs, ses
 end
 
 """
@@ -474,6 +501,52 @@ function plot_bar_waic_pretty(df_obs::DataFrame, df_res::DataFrame, df_EVI::Data
 		size = (1150, 600),
 		dpi = 200, fig = :png,
 	)
+end
+
+# Signed log scale: differences span from <1 to ~10^4 in elpd units.
+pseudo_log10(x::Real) = sign(x) * log10(1 + abs(x))
+
+"""Forest plot of the elpd_loo difference of each model from the best model
+(`elpd_diff`, `se_elpd_diff` in `fit_summary.csv`), with 95% intervals
+(±1.96 SE), for home and non-home contacts. Rows follow the order of the
+model-weight bar panels. The x-axis is on a signed log scale.
+"""
+function plot_elpd_diff_forest(df_obs::DataFrame, df_res::DataFrame)
+	model_names = get_model_names()
+	labels = ["ZInf-NB", "ZInf-PLN", "ZInf-PLomax"]
+	color_lis = [7, 16, 13]
+	tab_n_obs = unstack(df_obs, :key, :strat, :n_answer)
+	keys_ = create_stacked_bar_weights(@subset(df_res, :strat .== "non-home"),
+		model_names, tab_n_obs)[:, :key]
+
+	ticks_raw = [10, 0, -1, -10, -100, -1_000, -10_000]
+	xticks_ = (pseudo_log10.(ticks_raw), ["10", "0", "-1", "-10", "-100", "-1,000", "-10,000"])
+	dy = [0.22, 0.0, -0.22]
+	pls = []
+	for (strat, title) in [("home", "Home contacts"), ("non-home", "Non-home contacts")]
+		df_s = @subset(df_res, :strat .== strat)
+		pl = plot(; title = title, xticks = xticks_,
+			xlim = (pseudo_log10(-15_000), pseudo_log10(30)),
+			ylim = (0.5, length(keys_) + 0.5),
+			yticks = (1:length(keys_), strat == "home" ? keys_ : fill("", length(keys_))),
+			ytickfontsize = 8, xlabel = "ELPD difference from best model",
+			legend = strat == "home" ? :bottomleft : false)
+		vline!(pl, [0], color = :black, ls = :dash, label = "")
+		for (i, m) in enumerate(model_names)
+			df_m = @subset(df_s, :model .== m)
+			df_m = df_m[[findfirst(==(k), df_m[:, :key]) for k in keys_], :]
+			d = df_m[:, :elpd_diff]
+			lo = pseudo_log10.(d .- 1.96 .* df_m[:, :se_elpd_diff])
+			hi = pseudo_log10.(d .+ 1.96 .* df_m[:, :se_elpd_diff])
+			x = pseudo_log10.(d)
+			scatter!(pl, x, (1:length(keys_)) .+ dy[i], xerr = (x .- lo, hi .- x),
+				color = color_lis[i], label = labels[i],
+				markersize = 3.5, markerstrokewidth = 0.5)
+		end
+		push!(pls, pl)
+	end
+	return plot(pls..., layout = (1, 2), size = (900, 650), dpi = 200,
+		left_margin = 5Plots.mm, bottom_margin = 5Plots.mm)
 end
 
 function plot_bar_waic(df_obs, df_res; ytk = nothing, df_EVI = nothing)
