@@ -1259,12 +1259,14 @@ function plot_child_panels(df_dds, df_ana, res_EVI)
 	pos = (-0.25, 0.98)
 	annotate!(pl1, pos, text("A", :left, 17, "Helvetica"))
 
-	df_tab = unstack(df_ana, :key, :model, :weight_waic)
+	model_names = get_model_names()
+	df_tab = unstack(df_ana, :key, :model, :weight_pbma)
 	df_tab_cum = create_tab_cum(df_tab, model_names)[[2, 1], :]
 	pl_bar = plot_stacked_bar(df_tab_cum, model_names;
-		legend = (-0.3, -0.40),
+		legend = (-0.42, -0.40),
 		legend_columns = 3,
-		labels = model_abbr |> values |> collect,
+		labels = [model_abbr[m] for m in model_names],
+		legend_in_model_order = true,
 	)
 	ytk = ([2, 1], ["Home", "Non-home"])
 	plot!(pl_bar,
@@ -1411,23 +1413,23 @@ function create_block_dds(block_res::Dict)
 	return block_dds
 end
 
-function make_waic_bar(strat, block_labels, block_df_ana; legend = true)
+function make_weight_bar(strat, block_labels, block_df_ana; legend = true)
 	block_labels = block_labels[end:-1:begin]
 	ytk_bar     = (1:length(block_labels), block_labels)
 	model_names = get_model_names()
-	labels_abbr = model_abbr |> values |> collect
+	labels_abbr = [model_abbr[m] for m in model_names]
 
 	df_tab_all = DataFrame()
 	for label in block_labels
 		df_strat = @subset(block_df_ana, :key .== strat, :label .== label)
-		df_wide = unstack(df_strat, :key, :model, :weight_waic)
+		df_wide = unstack(df_strat, :key, :model, :weight_pbma)
 		df_wide[!, :key] .= label
 		df_tab_all = vcat(df_tab_all, df_wide; cols = :union)
 	end
 	df_tab_cum = create_tab_cum(df_tab_all, model_names)
 	pl = plot_stacked_bar(df_tab_cum, model_names;
 		labels = labels_abbr, legend_columns = 3,
-		legend = legend,
+		legend = legend, legend_in_model_order = true,
 		right_margin = 0Plots.mm, left_margin = 5Plots.mm,
 		title = "",  #strat == "home" ? "Home" : "Non-home",
 		yticks = ytk_bar)
@@ -1470,10 +1472,15 @@ function plot_block_ana_panels(block_res::Dict, block_df_ana::DataFrame)
 		plot_ccdf!(pl_nhm, block_dds[label]["non-home"]; label = label, ccdf_kwds...)
 	end
 
-	pl_waic_hm  = make_waic_bar("home", block_labels, block_df_ana; legend = (0.1, -0.3))
-	pl_waic_nhm = make_waic_bar("non-home", block_labels, block_df_ana; legend = (0.1, -0.3))
+	pl_waic_hm  = make_weight_bar("home", block_labels, block_df_ana; legend = (0.1, -0.3))
+	pl_waic_nhm = make_weight_bar("non-home", block_labels, block_df_ana; legend = (0.1, -0.3))
 	pl_evi_hm  = make_evi_panel("home", block_labels, res_EVI, "")
 	pl_evi_nhm = make_evi_panel("non-home", block_labels, res_EVI, "")
+	# Same EVI axis for home and non-home, so that the panels are comparable
+	xl_hm, xl_nhm = Plots.xlims(pl_evi_hm), Plots.xlims(pl_evi_nhm)
+	xl_evi = (min(xl_hm[1], xl_nhm[1]), max(xl_hm[2], xl_nhm[2]))
+	plot!(pl_evi_hm, xlims = xl_evi)
+	plot!(pl_evi_nhm, xlims = xl_evi)
 
 	pos = (-0.3, 1.12)
 	fontsize= 16
