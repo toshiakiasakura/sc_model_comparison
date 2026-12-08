@@ -326,7 +326,7 @@ function plot_bootstrap_panels(df_mer, df_sum, strat)
 	plot!(pl2, left_margin = 5Plots.mm)
 
 	layout = @layout [a; b c{0.4w}]
-	pl = plot(pl1, pl2, pl3, layout = layout, size = (800, 600))
+	pl = plot(pl1, pl2, pl3, layout = layout, size = (800, 600), dpi = 300)
 	pl
 end
 
@@ -1123,7 +1123,7 @@ function plot_sample_size_and_best_model(df_pred, df_mer_nh, df_pred_boot, df_bo
 			markersize = 3, markerstrokewidth = 0.4)
 	end
 
-	plot(pl1, pl2, layout = (2, 1), size = (600, 500))
+	plot(pl1, pl2, layout = (2, 1), size = (600, 500), dpi = 300)
 end
 
 #################################################
@@ -1283,7 +1283,7 @@ function plot_child_panels(df_dds, df_ana, res_EVI)
 	annotate!(pl_EVI, pos, text("C", :left, 17, "Helvetica"))
 
 	layout = @layout [a{0.6w} [b; c]]
-	return plot(pl1, pl_bar, pl_EVI, layout = layout)
+	return plot(pl1, pl_bar, pl_EVI, layout = layout, dpi = 300)
 end
 
 function prepare_block_degree_dist(df::DataFrame, df_part::DataFrame)::Dict

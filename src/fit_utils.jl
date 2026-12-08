@@ -528,14 +528,14 @@ function plot_bar_waic_pretty(df_obs::DataFrame, df_res::DataFrame, df_EVI::Data
 		pl_leg = plot_elpd_diff_legend(xs = [0.33, 0.44, 0.55, 0.69], fontsize = 8)
 		plot!(pl_leg, top_margin = 2Plots.mm, bottom_margin = 2Plots.mm)
 		return plot(pls..., pl_leg, layout = @layout([grid(1, 4); a{0.05h}]),
-			size = (1150, 630), dpi = 200, fig = :png)
+			size = (1150, 630), dpi = 300, fig = :png)
 	end
 	layout = @layout [a b c d]
 	return plot(pls..., layout = layout,
 		right_margin = 5.0Plots.mm,
 		top_margin = 15.0Plots.mm,
 		size = (1150, 600),
-		dpi = 200, fig = :png,
+		dpi = 300, fig = :png,
 	)
 end
 
@@ -667,7 +667,7 @@ function plot_elpd_diff_forest(df_obs::DataFrame, df_res::DataFrame)
 			yticks = (1:n_key, strat == "home" ? keys_ : fill("", n_key)))
 		   for (strat, title) in [("home", "Home contacts"), ("non-home", "Non-home contacts")]]
 	l = @layout [grid(1, 2); a{0.05h}]
-	return plot(pls..., plot_elpd_diff_legend(), layout = l, size = (900, 690), dpi = 200,
+	return plot(pls..., plot_elpd_diff_legend(), layout = l, size = (900, 690), dpi = 300,
 		left_margin = 5Plots.mm, bottom_margin = 3Plots.mm)
 end
 
