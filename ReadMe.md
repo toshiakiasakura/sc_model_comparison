@@ -90,6 +90,18 @@ The analysis pipeline consists of Jupyter notebooks in `src/` that must be run s
      surveys whose degree distributions changed (`is_fit_stale`).
    - Check convergence with `is_chains_converged` (ESS > 200 and R-hat < 1.1).
      `refit_unconverged!(key)` refits failing chains with 4,000 and then 8,000 draws.
+   - **Sensitivity analysis for survey fatigue** (last section): CoMix UK, CoMix2 and the
+     9 CoMix2 countries are refitted separately to each person's first answer and to the
+     2nd and later answers, so that all = first + later
+     (`read_answer_type_dds(:first | :later)` in `src/data_setup.jl`; keys end in `_first` / `_later`).
+     - CoMix UK: first answers are those of people whose first-ever answer (over all rounds
+       since March 2020) falls in the July 2021 – February 2022 window; every other answer in
+       the window is a later answer. A person is (`panel`, `panel_id`).
+     - CoMix2: first answers are from each person's first survey round.
+       A person is (`country`, `panel`, `panel_id`).
+     - Outputs, for `<type>` = `first` and `later`: `dt_surveys_master/<type>_answer_dds.csv`,
+       `dt_intermediate/fit_summary_<type>_answer.csv` and `dt_intermediate/EVI_summary_<type>_answer.csv`.
+       The figures (`fig/first_answer_sensitivity.png`, `fig/first_answer_ccdf.png`) are made in `5j`.
 
 3. **Meta-Regression Analysis** (`src/3j_meta_reg.ipynb`):
    - Summarises each fit (means, WAIC, PSIS-LOO, pseudo-BMA+ weights, convergence) in `dt_intermediate/fit_summary.csv`.

@@ -352,3 +352,211 @@ function plot_validation_PLomax(df_res_PLomax, α_true, β_true)
 	annotate!(pl2, (0.1, 0.9), text("PLomax: β", :left, 10, "Helvetica"))
 	return (pl1, pl2)
 end
+
+##################################################################
+##### Sensitivity analysis: first answer per participant     #####
+##################################################################
+"""All-answer keys with a first-answer counterpart (see `read_first_answer_dds`)."""
+const FIRST_ANSWER_BASE_KEYS = ["CoMix_uk", "CoMix2", "CoMix2_at", "CoMix2_be",
+	"CoMix2_dk", "CoMix2_ee", "CoMix2_gr", "CoMix2_hr", "CoMix2_it", "CoMix2_pl", "CoMix2_pt"]
+
+"""Display name of a raw key with the `_first` suffix removed (e.g. "CoMix2 AT")."""
+function first_answer_study_label(key::AbstractString)
+	tmp = DataFrame(key = [replace(key, "_first" => "", "_later" => "")])
+	clean_survey_key_names!(tmp)
+	return tmp[1, :key]
+end
+
+"""Add `key_row` (raw key, unique per row of the figure), `study` (display name)
+and `answers` ("All", "First" or "Later") to `df`, whose `key` holds raw keys."""
+function add_answer_type!(df::DataFrame)
+	df[!, :key_row] = String.(df[:, :key])
+	df[!, :answers] = [endswith(k, "_first") ? "First" : endswith(k, "_later") ? "Later" : "All"
+		for k in df.key_row]
+	df[!, :study] = first_answer_study_label.(df.key_row)
+	return df
+end
+
+"""Fit summaries and EVIs (q = 0.98) of the all-answer, first-answer and
+later-answer (2nd and subsequent) fits, with raw keys in `key`/`key_row`."""
+function read_first_answer_sensitivity(; dir_ = "../dt_intermediate")
+	df_all = @subset(CSV.read("$(dir_)/fit_summary.csv", DataFrame),
+		in.(:key, Ref(FIRST_ANSWER_BASE_KEYS)))
+	dfs = [CSV.read("$(dir_)/fit_summary_$(t)_answer.csv", DataFrame) for t in ["first", "later"]]
+	df_res = flag_minimum_IC(vcat(df_all, dfs...; cols = :union), :waic)
+	add_answer_type!(df_res)
+
+	df_E = vcat(
+		@subset(CSV.read("$(dir_)/EVI_summary.csv", DataFrame),
+			in.(:key, Ref(FIRST_ANSWER_BASE_KEYS))),
+		[CSV.read("$(dir_)/EVI_summary_$(t)_answer.csv", DataFrame) for t in ["first", "later"]]...)
+	df_E = @subset(df_E, :q .== 0.98)
+	@transform!(df_E, :m_l = :mean - :lower, :m_u = :upper - :mean)
+	add_answer_type!(df_E)
+	return df_res, df_E
+end
+
+"""Row order of `plot_first_answer_sensitivity`: datasets by the all-answer
+non-home sample size (largest on top, as in `plot_bar_waic_pretty`), each with
+its all-answer, first-answer and later-answer rows from top to bottom.
+Returns raw keys, bottom to top."""
+function first_answer_row_order(df_res::DataFrame)
+	df_n = unique(@subset(df_res, :strat .== "non-home", :answers .== "All"), :key_row)
+	base = sort(df_n, [:n_sample, :key_row])[:, :key_row]
+	return vcat([[k * "_later", k * "_first", k] for k in base]...)
+end
+
+"""Model comparison of all answers v.s. each person's first answer v.s. the 2nd
+and later answers (survey fatigue): study table (A), home (B) and non-home (C)
+pseudo-BMA+ weights with the EVI, in the layout of `plot_bar_waic_pretty`."""
+function plot_first_answer_sensitivity(df_res::DataFrame, df_EVI::DataFrame)
+	model_names = get_model_names()
+	labels = ["ZInf-NB", "ZInf-PLN", "ZInf-PLomax"]
+	bar_cols = [palette(:default)[c] for c in [7, 16, 13]]  # as in `plot_stacked_bar`
+	rows = first_answer_row_order(df_res)
+	n_row = length(rows)
+	g = 3        # rows per dataset: all, first, later
+	gap = 0.7    # extra space between datasets
+	ys = [i + gap * ((i - 1) ÷ g) for i in 1:n_row]
+	ylim = (0.4, ys[end] + 0.6)
+	seps = [(ys[k] + ys[k+1]) / 2 for k in g:g:(n_row - 1)]
+	ans_text = Dict("All" => "All", "First" => "First", "Later" => "2nd and later")
+	row_info = unique(@subset(df_res, :strat .== "non-home"), :key_row)
+	row_info = row_info[[findfirst(==(k), row_info.key_row) for k in rows], :]
+	fnt, fnt_b = "Helvetica", "Helvetica Bold"
+	thousands(n) = replace(string(n), r"(?<=\d)(?=(\d{3})+$)" => ",")
+	sep!(pl, xs) = for y in seps
+		plot!(pl, [xs[1], xs[2]], [y, y]; color = :grey45, lw = 0.7, label = "")
+	end
+	kw_ax = (ylim = ylim, ygrid = false, xgrid = false, legend = false, tickfontsize = 8,
+		guidefontsize = 9, tickfontfamily = fnt, guidefontfamily = fnt,
+		bottom_margin = 16Plots.mm)
+
+	# (A) Study table, as its own panel so the separators run across it
+	pl_tab = plot(; framestyle = :none, xlim = (0, 1), kw_ax..., left_margin = 2Plots.mm,
+		right_margin = 0Plots.mm)
+	x_study, x_ans, x_n = 0.0, 0.40, 1.0
+	y_head = ys[end] + 1.6
+	annotate!(pl_tab, x_study, y_head, text("Study", :black, :left, :vcenter, 8, fnt_b))
+	annotate!(pl_tab, x_ans, y_head, text("Answers", :black, :left, :vcenter, 8, fnt_b))
+	annotate!(pl_tab, x_n, y_head, text("Sample\nsize", :black, :right, :vcenter, 8, fnt_b))
+	for y in [ylim[2], ylim[1]]
+		plot!(pl_tab, [0, 1], [y, y]; color = :black, lw = 0.8, label = "")
+	end
+	sep!(pl_tab, (0, 1))
+	for (i, r) in enumerate(eachrow(row_info))
+		annotate!(pl_tab, x_ans, ys[i], text(ans_text[r.answers], :black, :left, :vcenter, 8, fnt))
+		annotate!(pl_tab, x_n, ys[i], text(thousands(r.n_sample), :black, :right, :vcenter, 8, fnt))
+	end
+	for i in 1:g:n_row
+		annotate!(pl_tab, x_study, ys[i+1], text(row_info[i, :study], :black, :left, :vcenter, 8, fnt))
+	end
+
+	# (B, C) Stacked pseudo-BMA+ weights. Cumulative bars are drawn from the
+	# widest (last model) down, so each model's share shows left to right.
+	function weight_panel(strat; ytick_labels)
+		df_w = unstack(@subset(df_res, :strat .== strat), :key_row, :model, :weight_pbma)
+		df_w = df_w[[findfirst(==(k), df_w.key_row) for k in rows], :]
+		cum = cumsum(Matrix(df_w[:, model_names]), dims = 2) .* 100
+		pl = plot(; xlim = (0, 100), xticks = 0:20:100, yticks = (ys, ytick_labels),
+			xlabel = "Pseudo-BMA+ weight (%)", kw_ax...)
+		for j in length(model_names):-1:1
+			bar!(pl, ys, cum[:, j]; permute = (:x, :y), bar_width = 0.8, color = bar_cols[j],
+				linecolor = :black, linewidth = 0.5, label = "")
+		end
+		plot!(pl; xlim = (0, 100), ylim = ylim)  # no separators: the gaps mark the datasets
+		return pl
+	end
+	pl1 = weight_panel("home"; ytick_labels = fill("", n_row))
+	pl2 = weight_panel("non-home"; ytick_labels = [ans_text[a] for a in row_info.answers])
+	# Model legend below panel B
+	for j in eachindex(labels)
+		bar!(pl1, [NaN], [NaN]; permute = (:x, :y), color = bar_cols[j], linecolor = :black,
+			linewidth = 0.5, label = labels[j])
+	end
+	plot!(pl1; legend = (0.05, -0.12), legend_columns = 3, legendfontsize = 8,
+		legendfontfamily = fnt, foreground_color_legend = nothing)
+
+	# EVI (q = 0.98) with 95% CrI
+	function evi_panel(strat)
+		df = align_rows_by_key(@subset(rename(copy(df_EVI), :key => :key_raw, :key_row => :key),
+			:strat .== strat), rows)
+		pl = plot(; xlabel = "Extreme value index", yticks = (ys, fill("", n_row)), kw_ax...,
+			left_margin = 3Plots.mm, right_margin = 3Plots.mm)
+		vline!(pl, [0]; color = :black, ls = :dash, lw = 0.8, label = "")
+		scatter!(pl, df.mean, ys; xerr = (df.m_l, df.m_u), color = :black, markersize = 3.2,
+			markerstrokecolor = :black, markerstrokewidth = 0.8, label = "")
+		plot!(pl; xlim = Plots.xlims(pl), ylim = ylim)
+		return pl
+	end
+	pl_E1, pl_E2 = evi_panel("home"), evi_panel("non-home")
+	plot!(pl1; left_margin = 2Plots.mm, right_margin = 0Plots.mm)
+	plot!(pl2; left_margin = 2Plots.mm, right_margin = 0Plots.mm)
+
+	for (pl, lt, ttl) in [(pl_tab, "A", ""), (pl1, "B", "Home contacts"),
+		(pl2, "C", "Non-home contacts")]
+		annotate!(pl, (0.0, 1.035), text(lt, :black, :left, :bottom, 14, fnt_b))
+		# Title centred over the weight and EVI panels of the setting
+		isempty(ttl) || annotate!(pl, (1.12, 1.035), text(ttl, :black, :center, :bottom, 11, fnt))
+	end
+	return plot(pl_tab, pl1, pl_E1, pl2, pl_E2;
+		layout = @layout([a{0.22w} b c d e]), top_margin = 12Plots.mm,
+		size = (1150, 760), dpi = 300, fig = :png)
+end
+
+"""Degree distributions (master_dds format) of the all-answer, first-answer and
+later-answer (2nd and subsequent) datasets, with `key_row`, `study` and `answers` (see `add_answer_type!`)."""
+function read_first_answer_dds_pairs()
+	df_all = @subset(CSV.read("../dt_surveys_master/master_dds.csv", DataFrame),
+		in.(:key, Ref(FIRST_ANSWER_BASE_KEYS)))
+	df_first = CSV.read("../dt_surveys_master/first_answer_dds.csv", DataFrame)
+	df_later = CSV.read("../dt_surveys_master/later_answer_dds.csv", DataFrame)
+	return add_answer_type!(vcat(df_all, df_first, df_later))
+end
+
+"""CCDFs of home (cool colours) and non-home (warm colours) contacts from all
+answers, each person's first answer and the 2nd and later answers, one panel per dataset in
+the order of `plot_first_answer_sensitivity` (largest sample first). Home curves
+are the steep ones; as in `plot_ccdf!`, CCDFs are over people with >= 1 contact."""
+function plot_first_answer_ccdf(df_dds::DataFrame; n_col = 3)
+	n_all = combine(groupby(@subset(df_dds, :strat .== "non-home", :answers .== "All"), :key_row),
+		:y => sum => :n)
+	base = sort(n_all, [order(:n, rev = true), :key_row]).key_row
+
+	xtk = ([1, 10, 100, 1000, 10_000], [L"1", L"10", L"10^{2}", L"10^{3}", L"10^{4}"])
+	# One colour per line: cool colours for home, warm colours for non-home.
+	cols = Dict(("home", "All") => colorant"#1F4E9C", ("home", "First") => colorant"#4FB3E8",
+		("home", "Later") => colorant"#2A9D6F",
+		("non-home", "All") => colorant"#A3201B", ("non-home", "First") => colorant"#F39C12",
+		("non-home", "Later") => colorant"#C2378F")
+	ccdf_kwds(st, ans) = (color = cols[(st, ans)], lw = 1.0, ls = :solid, marker = :circle,
+		markersize = 1.5, markerstrokewidth = 0, markercolor = cols[(st, ans)])
+	ans_label = Dict("All" => "all answers", "First" => "first answer",
+		"Later" => "2nd and later")
+	leg_label(st, ans) = string(st == "home" ? "Home" : "Non-home", ", ", ans_label[ans])
+	pls = Plots.Plot[]
+	for (i, k) in enumerate(base)
+		pl = plot(; xaxis = :log10, xlim = [1, 10_000], ylim = [-5, 0.1], xticks = xtk,
+			legend = false, tickfontsize = 8)
+		for st in ["home", "non-home"],
+			(ans, k_row) in [("All", k), ("Later", k * "_later"), ("First", k * "_first")]
+			dd = @subset(df_dds, :key_row .== k_row, :strat .== st) |> DegreeDist
+			plot_ccdf!(pl, dd; label = "", ccdf_kwds(st, ans)...)
+		end
+		annotate!(pl, (0.97, 0.92), text(first_answer_study_label(k), :black, :right, 10, "Helvetica"))
+		mod(i, n_col) == 1 && plot!(pl, ylabel = "CCDF")
+		i > length(base) - n_col && plot!(pl, xlabel = "Number of contacts per day")
+		push!(pls, pl)
+	end
+	# Legend panel, drawn by hand: sample lines with markers at their true size
+	pl_leg = plot(; framestyle = :none, legend = false, xlim = [-0.3, 10], ylim = [0, 5])
+	for (j, (st, ans)) in enumerate([(st, ans) for st in ["home", "non-home"]
+		for ans in ["All", "First", "Later"]])
+		y = 4.6 - 0.75 * (j - 1)
+		plot!(pl_leg, [0.0, 0.7, 1.4], fill(y, 3); ccdf_kwds(st, ans)...)
+		annotate!(pl_leg, 1.8, y, text(leg_label(st, ans), :black, :left, 9, "Helvetica"))
+	end
+	push!(pls, pl_leg)
+	return plot(pls..., layout = (cld(length(pls), n_col), n_col), size = (780, 960), dpi = 300,
+		left_margin = 3Plots.mm, bottom_margin = 3Plots.mm)
+end
