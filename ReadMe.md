@@ -82,18 +82,31 @@ The analysis pipeline consists of Jupyter notebooks in `src/` that must be run s
    - Uses Bayesian inference with Turing.jl (NUTS sampler with Pathfinder initialization)
    - Saves fitted chains to `dt_intermediate/<key>_chns.jld2`
    - Estimates the extreme value index (EVI) at thresholds q = 0.95, 0.97 and 0.98 (`EVI_QS`)
-     and writes `dt_intermediate/EVI_summary.csv`
+     by fitting a discrete generalized Pareto distribution to the exceedances over the integer
+     threshold ⌊q-quantile⌋, and writes `dt_intermediate/EVI_summary.csv` (about 1 minute)
    - **Runtime: 1–2 days** for a fit from scratch
    - `fit_surveys(df_dds)` skips surveys that already have a chain file. After changing
      `master_dds.csv`, run `fit_surveys(df_dds; refit_stale = true)`. This refits only the
      surveys whose degree distributions changed (`is_fit_stale`).
    - Check convergence with `is_chains_converged` (ESS > 200 and R-hat < 1.1).
      `refit_unconverged!(key)` refits failing chains with 4,000 and then 8,000 draws.
+   - **Sensitivity analysis for survey fatigue** (last section): CoMix UK, CoMix2 and the
+     9 CoMix2 countries are refitted separately to each person's first answer and to the
+     2nd and later answers, so that all = first + later
+     (`read_answer_type_dds(:first | :later)` in `src/data_setup.jl`; keys end in `_first` / `_later`).
+     - CoMix UK: first answers are those of people whose first-ever answer (over all rounds
+       since March 2020) falls in the July 2021 – February 2022 window; every other answer in
+       the window is a later answer. A person is (`panel`, `panel_id`).
+     - CoMix2: first answers are from each person's first survey round.
+       A person is (`country`, `panel`, `panel_id`).
+     - Outputs, for `<type>` = `first` and `later`: `dt_surveys_master/<type>_answer_dds.csv`,
+       `dt_intermediate/fit_summary_<type>_answer.csv` and `dt_intermediate/EVI_summary_<type>_answer.csv`.
+       The figures (`fig/first_answer_sensitivity.png`, `fig/first_answer_ccdf.png`) are made in `5j`.
 
 3. **Meta-Regression Analysis** (`src/3j_meta_reg.ipynb`):
-   - Summarises each fit (means, WAIC, convergence) in `dt_intermediate/fit_summary.csv`.
+   - Summarises each fit (means, WAIC, PSIS-LOO, pseudo-BMA+ weights, convergence) in `dt_intermediate/fit_summary.csv`.
      After any refit, rebuild it with `read_master_with_fit_summary(; update_data = true)`.
-   - Performs meta-analysis across surveys using WAIC weights
+   - Performs meta-analysis across surveys using pseudo-BMA+ weights (PSIS-LOO)
    - Compares different model specifications via fractional multinomial logit
    - The combined "Danon 2013" and "Leung 2017" sets are excluded (`filter_surveys`);
      their paper/online subsets are analysed instead.
@@ -156,7 +169,7 @@ The software expects standardized survey data files with the following formats:
 #### Bootstrap Results (`dt_intermediate_bootstrap/`)
 These files are not uploaded because of their size.
 - **JLD2 files** (`comix2_*samples_*repeat.jld2`): Bootstrap resampling results
-- **CSV files** (`comix2_waic_weights_boot.csv`): Model weights and comparison statistics
+- **CSV files** (`comix2_model_weights_boot.csv`): Model weights and comparison statistics
 
 #### Figures (`fig/`)
 - PNG files: Publication-ready figures
@@ -175,7 +188,7 @@ src/                          <- Analysis notebooks and Julia source files
   degree_dist.jl              <- DegreeDist struct + PDF/CCDF plotting
   turing_models.jl            <- Turing.jl @model definitions
   turing_utils.jl             <- Parameter extraction from MCMC chains, convergence check
-  fit_utils.jl                <- Fitting/refitting, WAIC, EVI estimation, meta-regression plotting
+  fit_utils.jl                <- Fitting/refitting, WAIC, PSIS-LOO, EVI estimation, meta-regression plotting
   plot_utils.jl               <- Additional plotting utilities
   data_setup.jl               <- Raw data loading and preprocessing (included separately)
   comix2_utils.jl             <- CoMix2 simulation, bootstrap, convolution and age-block analyses

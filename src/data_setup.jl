@@ -546,6 +546,57 @@ function read_comix_uk_contact_adult_2021Jul_2022Feb()
 	return (df, df_part)
 end
 
+"""CoMix UK `part_id`s of each person's first-ever answer, over all survey
+rounds since March 2020 (earliest survey date, then lowest `survey_round`).
+A person is (panel, panel_id): `part_id` identifies a single answer, and
+some panel_ids are reused across panels."""
+function comix_uk_first_ever_part_ids()
+	_, df_sday = read_comix_uk_public_with_dates()
+	df_ext = CSV.read("../dt_surveys/comix_uk_participant_extra.csv", DataFrame;
+		select = [:part_id, :panel, :panel_id, :survey_round])
+	df_ext = innerjoin(df_ext, df_sday[:, [:part_id, :date]], on = :part_id)
+	sort!(df_ext, [:date, :survey_round])
+	df_first = combine(groupby(df_ext, [:panel, :panel_id]), first)
+	return Set(df_first.part_id)
+end
+
+"""Answer type of the survey-fatigue sensitivity analysis: `:all` answers, each
+person's `:first` answer, or the `:later` (2nd and subsequent) answers, so that
+`:all` = `:first` + `:later`. Keys get the suffix `_first` or `_later`."""
+const ANSWER_TYPES = (:all, :first, :later)
+answer_suffix(answers::Symbol) = answers == :all ? "" : "_" * string(answers)
+
+"""Keep the rows of `df` (with `part_id`) of the given answer type, where
+`ids_first` holds the `part_id`s of first answers."""
+function filter_answers(df::DataFrame, answers::Symbol, ids_first)
+	answers in ANSWER_TYPES || error("answers must be one of $(ANSWER_TYPES)")
+	answers == :all && return df
+	is_first = in.(df.part_id, Ref(ids_first))
+	return df[answers == :first ? is_first : .!is_first, :]
+end
+
+"""CoMix UK degree distributions by answer type (sensitivity analysis for survey
+fatigue). `:first`: people whose first-ever answer lies in the July 2021 –
+February 2022 window (those who first answered earlier are dropped, not
+replaced by a later answer). `:later`: all other answers in the window."""
+function read_comix_uk_answer_dds(answers::Symbol)
+	df, df_part = read_comix_uk_contact_adult_2021Jul_2022Feb()
+	ids = comix_uk_first_ever_part_ids()
+	df_part = filter_answers(df_part, answers, ids)
+	df = filter_answers(df, answers, ids)
+	return get_df_dd_single(df, df_part, "CoMix_uk" * answer_suffix(answers))
+end
+
+"""Degree distributions of the survey-fatigue sensitivity analysis for CoMix UK,
+CoMix2 and the CoMix2 countries; `answers` is `:first` or `:later`."""
+function read_answer_type_dds(answers::Symbol)
+	dfs = [read_comix_uk_answer_dds(answers)[1],
+		read_comix2_dds(; answers = answers)[1],
+		read_comix2_stratified_dds(; answers = answers)[1]]
+	return vcat(dfs...)
+end
+read_first_answer_dds() = read_answer_type_dds(:first)
+
 #########################
 ##### CoMix2 data   #####
 #########################
@@ -559,20 +610,39 @@ function read_comix2_df_and_df_part()
 	return(df, df_part)
 end
 
-function read_comix2_dds()
-	key = "CoMix2"
+"""CoMix2 `part_id`s of each person's first answer (lowest `survey_round`).
+A person is (country, panel, panel_id) in the participant_extra file;
+`part_id` identifies a single answer."""
+function comix2_first_answer_part_ids()
+	df_ext = CSV.read("../dt_surveys/CoMix_2_participant_extra.csv", DataFrame;
+		select = [:part_id, :country, :panel, :panel_id, :survey_round])
+	df_first = combine(groupby(df_ext, [:country, :panel, :panel_id]),
+		sdf -> sdf[argmin(sdf.survey_round), [:part_id]])
+	return Set(df_first.part_id)
+end
+
+"""
+Args:
+- answers: `:all`, or each person's `:first` answer or `:later` answers
+	(sensitivity analysis for survey fatigue, see `ANSWER_TYPES`); the key gets
+	the suffix `_first` or `_later`.
+"""
+function read_comix2_dds(; answers::Symbol = :all)
+	key = "CoMix2" * answer_suffix(answers)
 	df, df_part = read_comix2_df_and_df_part()
 	@transform!(df_part, :country = map(x -> x[1:2], :part_id));
+	answers == :all || (df_part = filter_answers(df_part, answers, comix2_first_answer_part_ids()))
 	df_part = filter_adult_cate(df_part; col = :part_age)
 	df = innerjoin(df, df_part, on = :part_id)
 	df_dd, df_part = get_df_dd_single(df, df_part, key);
 	return (df_dd, df_part)
 end
 
-function read_comix2_stratified_dds()
+function read_comix2_stratified_dds(; answers::Symbol = :all)
 	key = "CoMix2"
 	df, df_part = read_comix2_df_and_df_part()
 	@transform!(df_part, :country = map(x -> x[1:2], :part_id));
+	answers == :all || (df_part = filter_answers(df_part, answers, comix2_first_answer_part_ids()))
 
 	df_dd_mer = DataFrame()
 	df_part_mer = DataFrame()
@@ -580,7 +650,8 @@ function read_comix2_stratified_dds()
 		df_part_tmp = @subset(df_part, :country .== cnt)
 		df_part_tmp = filter_adult_cate(df_part_tmp; col = :part_age)
 		df_tmp = innerjoin(df, df_part_tmp, on = :part_id)
-		df_dd, df_part_tmp = get_df_dd_single(df_tmp, df_part_tmp, string(key, "_", cnt));
+		key_cnt = string(key, "_", cnt, answer_suffix(answers))
+		df_dd, df_part_tmp = get_df_dd_single(df_tmp, df_part_tmp, key_cnt);
 		df_dd_mer = vcat(df_dd_mer, df_dd)
 		df_part_mer = vcat(df_part_mer, df_part_tmp)
 	end

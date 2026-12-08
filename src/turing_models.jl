@@ -194,17 +194,34 @@ end
 ##### Extreme value index estimation #####
 ##########################################
 
-@model function model_GeneralizedPareto(x::Vector{Float64})
+"""log S(t) of the generalized Pareto distribution, S(t) = (1 + xi t / sigma)^(-1/xi)
+(exp(-t / sigma) for xi = 0), and -Inf beyond the upper end point when xi < 0."""
+function gp_logccdf(t::Real, σ::Real, ξ::Real)
+	abs(ξ) < 1e-8 && return -t / σ
+	z = 1 + ξ * t / σ
+	return z <= 0 ? oftype(z, -Inf) : -log1p(ξ * t / σ) / ξ
+end
+
+"""Discrete generalized Pareto distribution for integer exceedances y = 0, 1, 2, ...
+of count data over an integer threshold: P(Y = y) = S(y) - S(y + 1), with S the
+generalized Pareto survival function. sigma and xi (the EVI) have the same meaning
+as in the continuous GP. The data are grouped: distinct exceedances `y` with
+counts `w`.
+"""
+@model function model_DiscreteGeneralizedPareto(y::Vector{Int}, w::Vector{Int})
 	σ ~ Gamma(1, 1)
 	ξ ~ Normal(0, 5)
-	GP = GeneralizedPareto(σ, ξ)
-	for i in eachindex(x)
-		x[i] ~ GP
+	for i in eachindex(y)
+		a = gp_logccdf(y[i], σ, ξ)
+		b = gp_logccdf(y[i] + 1, σ, ξ)
+		# log(S(y) - S(y + 1)); b - a < 0 because S is strictly decreasing on the support
+		lp = isinf(a) ? oftype(a, -Inf) : a + log1mexp(min(b - a, -1e-12))
+		Turing.@addlogprob! w[i] * lp
 	end
 end
 
-function fit_model_GP(x::Vector{Float64}, model::Function;
-	n_samples = 1000, progress = false)::Chains
-	return sample(model(x), NUTS(max_depth = 10), n_samples;
-		progress = progress)
+function fit_model_DGP(y::Vector{Int}, w::Vector{Int};
+	n_samples = 2000, progress = false, kwds...)::Chains
+	return sample(model_DiscreteGeneralizedPareto(y, w), NUTS(max_depth = 10), n_samples;
+		progress = progress, kwds...)
 end

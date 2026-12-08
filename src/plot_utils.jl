@@ -131,7 +131,7 @@ function plot_ccdf_across_surveys_with_different_setting(df_dds::DataFrame)
     imgs = []
     for i in 1:12
         path = "../fig/degree_dist$(i).png"
-        img = @pipe load(path) |> imresize(_, ratio=0.33)
+        img = load(path)  # panels are saved at 300 dpi; kept at full resolution
         push!(imgs, img)
         rm(path)
     end
