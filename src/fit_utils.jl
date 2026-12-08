@@ -214,36 +214,47 @@ function read_EVI_summary(df_n_obs; filter_quantile = false)
 	return df_EVI
 end
 
-function obtain_peak_over_threshold_values(dd::DegreeDist, q_v::Float64)
-	x_vals = Float64[]
-	for (x, y) in zip(dd.x, dd.y)
-		if x > q_v
-			append!(x_vals, fill(Float64(x) - q_v, y))
-		end
-	end
-	return x_vals
+"""Integer exceedances over the integer threshold u: distinct values y = x - u - 1
+(>= 0) of the degrees x > u, with their counts."""
+function obtain_peak_over_threshold_values(dd::DegreeDist, u::Int)
+	keep = dd.x .> u
+	return dd.x[keep] .- u .- 1, dd.y[keep]
 end
 
+"""EVI at quantile `q`: a discrete generalized Pareto distribution
+(`model_DiscreteGeneralizedPareto`) fitted to the exceedances over the integer
+threshold u = floor(q-quantile). Fitting a continuous GP to integer counts over a
+non-integer threshold made the estimate depend on the threshold's fractional part
+and inflated the EVI of light-tailed (home) data. Returns the posterior mean and
+95% CrI of xi; `q_v` is the threshold u.
+"""
 function fit_GP_to_q(dd::DegreeDist, q::Float64)::DataFrameRow
-	q_v = quantile(dd.x, weights(dd.y), q)
-	x = obtain_peak_over_threshold_values(dd, q_v)
-	if isempty(x)
-		@warn "Empty exceedances" q=q q_v=q_v dd_max=maximum(dd) dd_n=sum(dd)
-		return DataFrame(q = q, q_v = q_v, mean = NaN, lower = NaN, upper = NaN)[1, :]
+	u = floor(Int, quantile(dd.x, weights(dd.y), q))
+	y, w = obtain_peak_over_threshold_values(dd, u)
+	if isempty(y)
+		@warn "Empty exceedances" q=q u=u dd_max=maximum(dd) dd_n=sum(dd)
+		return DataFrame(q = q, q_v = u, mean = NaN, lower = NaN, upper = NaN)[1, :]
 	end
-	if all(x .== 0.0) || length(unique(x)) == 1
-		@warn "Degenerate exceedances (constant values)" q=q q_v=q_v n_exc=length(x) unique_vals=unique(x)
-		return DataFrame(q = q, q_v = q_v, mean = NaN, lower = NaN, upper = NaN)[1, :]
+	if length(y) == 1
+		@warn "Degenerate exceedances (constant values)" q=q u=u n_exc=sum(w) unique_vals=y
+		return DataFrame(q = q, q_v = u, mean = NaN, lower = NaN, upper = NaN)[1, :]
 	end
-	try
-		chn = fit_model_GP(x, model_GeneralizedPareto; n_samples = 2000)
-		res = extract_chain_info(chn)
-		m, l, h = res[2, [:mean, :lower, :upper]]
-		return DataFrame(q = q, q_v = q_v, mean = m, lower = l, upper = h)[1, :]
-	catch e
-		@warn "fit_model_GP failed" q=q q_v=q_v n_exc=length(x) unique_n=length(unique(x)) min_x=minimum(x) max_x=maximum(x) exception=e
-		return DataFrame(q = q, q_v = q_v, mean = NaN, lower = NaN, upper = NaN)[1, :]
+	# NUTS occasionally underflows sigma to exactly 0 during warm-up. Retry such
+	# failures from a sensible start: sigma = mean exceedance, xi = 0.5.
+	n_attempts = 3
+	for attempt in 1:n_attempts
+		try
+			kw = attempt == 1 ? (;) :
+				 (; initial_params = [max(sum(w .* y) / sum(w), 1.0), 0.5])
+			chn = fit_model_DGP(y, w; kw...)
+			res = extract_chain_info(chn)
+			m, l, h = res[2, [:mean, :lower, :upper]]
+			return DataFrame(q = q, q_v = u, mean = m, lower = l, upper = h)[1, :]
+		catch e
+			@warn "fit_model_DGP failed (attempt $attempt/$n_attempts)" q=q u=u n_exc=sum(w) unique_n=length(y) exception=e
+		end
 	end
+	return DataFrame(q = q, q_v = u, mean = NaN, lower = NaN, upper = NaN)[1, :]
 end
 
 # Thresholds (quantiles) used for the EVI; 0.98 is the main analysis.
@@ -751,6 +762,7 @@ function plot_stacked_bar(tab::DataFrame, stacked_cols::Vector;
 	title = "",
 	labels = nothing,
 	xlabel = "Pseudo-BMA+ weight (%)",
+	legend_in_model_order = false,
 	kwds...,
 )::Plots.Plot
 	yticks_ = (1:nrow(tab), tab[:, col_ytick])
@@ -765,13 +777,24 @@ function plot_stacked_bar(tab::DataFrame, stacked_cols::Vector;
 	)
 	color_lis = [7, 16, 13]
 	for (i, c) in enumerate(stacked_cols)
-		label = isnothing(labels) ? false : labels[i]
+		label = (isnothing(labels) || legend_in_model_order) ? false : labels[i]
 		bar!(pl, 1:nrow(tab), tab[:, c];
 			permute = (:x, :y),
 			label = label,
 			color = color_lis[i],
 			z_order = 1,
 		)
+	end
+	# `z_order = 1` puts each bar behind the previous one, which also reverses the
+	# legend. Legend-only entries (empty bars) restore the model order, which is
+	# the left-to-right order of the stack.
+	if legend_in_model_order && !isnothing(labels)
+		xl, yl = Plots.xlims(pl), Plots.ylims(pl)
+		for i in eachindex(stacked_cols)
+			bar!(pl, [NaN], [NaN]; permute = (:x, :y), label = labels[i],
+				color = color_lis[i])
+		end
+		plot!(pl, xlims = xl, ylims = yl)
 	end
 	return pl
 end

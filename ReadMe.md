@@ -82,7 +82,8 @@ The analysis pipeline consists of Jupyter notebooks in `src/` that must be run s
    - Uses Bayesian inference with Turing.jl (NUTS sampler with Pathfinder initialization)
    - Saves fitted chains to `dt_intermediate/<key>_chns.jld2`
    - Estimates the extreme value index (EVI) at thresholds q = 0.95, 0.97 and 0.98 (`EVI_QS`)
-     and writes `dt_intermediate/EVI_summary.csv`
+     by fitting a discrete generalized Pareto distribution to the exceedances over the integer
+     threshold ⌊q-quantile⌋, and writes `dt_intermediate/EVI_summary.csv` (about 1 minute)
    - **Runtime: 1–2 days** for a fit from scratch
    - `fit_surveys(df_dds)` skips surveys that already have a chain file. After changing
      `master_dds.csv`, run `fit_surveys(df_dds; refit_stale = true)`. This refits only the
