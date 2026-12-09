@@ -12,6 +12,7 @@ using LaTeXStrings
 using LogExpFunctions
 using Memoization
 using Parameters
+using PSIS
 using Plots
 using Pipe
 using QuadGK

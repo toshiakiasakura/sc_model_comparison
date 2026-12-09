@@ -326,7 +326,7 @@ function plot_bootstrap_panels(df_mer, df_sum, strat)
 	plot!(pl2, left_margin = 5Plots.mm)
 
 	layout = @layout [a; b c{0.4w}]
-	pl = plot(pl1, pl2, pl3, layout = layout, size = (800, 600))
+	pl = plot(pl1, pl2, pl3, layout = layout, size = (800, 600), dpi = 300)
 	pl
 end
 
@@ -377,6 +377,9 @@ function plot_conv_fit()
 	df_grid = load(conv_nofit_summary_path())["result"]["df_grid"]
 
 	dists_all = [get_CoMix2_all_dist(m) for m in model_names]
+	# 95% posterior predictive bands; run `run_conv_pp_summary()` first if the
+	# cached summary is missing.
+	df_pp = load(pp_summary_path())["result"]
 
 	default_plot_setting()
 	# Best models, as used for the convolution in `fit_convoluted_dist`.
@@ -387,12 +390,16 @@ function plot_conv_fit()
 		ylabel = "Probability mass function", kwds_font...)
 	kwds_ccdf = (ylim = [-5, 0], xlabel = xlab, ylabel = "CCDF", kwds_font...)
 	pls = [
-		plot_setting(dd_hm, dists_hm, i_best_hm, plot_pdf!; kwds_pdf...),
-		plot_setting(dd_hm, dists_hm, i_best_hm, plot_ccdf!; kwds_ccdf...),
-		plot_setting(dd_nhm, dists_nhm, i_best_nhm, plot_pdf!; kwds_pdf...),
-		plot_setting(dd_nhm, dists_nhm, i_best_nhm, plot_ccdf!; kwds_ccdf...),
-		plot_conv(dd_all, dists_all, df_grid, plot_pdf!; kwds_pdf...),
-		plot_conv(dd_all, dists_all, df_grid, plot_ccdf!; kwds_ccdf...),
+		plot_setting(dd_hm, dists_hm, i_best_hm, plot_pdf!; df_pp = df_pp, strat = "home",
+			kwds_pdf...),
+		plot_setting(dd_hm, dists_hm, i_best_hm, plot_ccdf!; df_pp = df_pp, strat = "home",
+			kwds_ccdf...),
+		plot_setting(dd_nhm, dists_nhm, i_best_nhm, plot_pdf!; df_pp = df_pp,
+			strat = "non-home", kwds_pdf...),
+		plot_setting(dd_nhm, dists_nhm, i_best_nhm, plot_ccdf!; df_pp = df_pp,
+			strat = "non-home", kwds_ccdf...),
+		plot_conv(dd_all, dists_all, df_grid, plot_pdf!; df_pp = df_pp, kwds_pdf...),
+		plot_conv(dd_all, dists_all, df_grid, plot_ccdf!; df_pp = df_pp, kwds_ccdf...),
 	]
 	# Panel letters as left-aligned titles and settings as centred plot titles,
 	# since annotations placed outside the axes are clipped when each panel is
@@ -407,7 +414,8 @@ function plot_conv_fit()
 		plot!(pl, title = letter, titlefontsize = fs_title, titlefontcolor = :white)
 		annotate!(pl, (0.0, 1.06), text(letter, :left, fs_title, "Helvetica"))
 		annotate!(pl, (0.5, 1.06), text(setting, :center, fs_title, "Helvetica"))
-		add_long_legend!(pl; x0 = 0.55, fontsize = kwds_font.legendfontsize)
+		add_long_legend!(pl; x0 = 0.55, fontsize = kwds_font.legendfontsize,
+			band_alpha = 0.15)  # same alpha as `plot_pp_band!`
 	end
 	return merge_panels(pls, 3, 2)
 end
@@ -424,9 +432,11 @@ as a segment of `len` (fraction of the axis width) at the top-right.
 Args:
 - `x0`, `y0`: left end of the first sample, as fractions of the axes.
 - `dy`: vertical step between entries, as a fraction of the axes.
+- `band_alpha`: when given, each line-only entry (a fitted curve) gets a shaded
+  box of its colour behind the line sample, matching the predictive bands.
 """
 function add_long_legend!(pl::Plots.Plot; x0 = 0.55, y0 = 0.93, dy = 0.065,
-	len = 0.063, fontsize = 11)
+	len = 0.063, fontsize = 11, band_alpha = nothing)
 	sp = pl[1]
 	xl, yl = Plots.xlims(sp), Plots.ylims(sp)
 	is_logx = sp[:xaxis][:scale] == :log10
@@ -439,6 +449,13 @@ function add_long_legend!(pl::Plots.Plot; x0 = 0.55, y0 = 0.93, dy = 0.065,
 	plot!(pl, legend = false)
 	for (i, s) in enumerate(entries)
 		y = to_y(y0 - (i - 1) * dy)
+		if !isnothing(band_alpha) && s[:markershape] == :none
+			h = 0.38 * dy
+			y_lo, y_hi = to_y(y0 - (i - 1) * dy - h), to_y(y0 - (i - 1) * dy + h)
+			plot!(pl, Shape([to_x(x0), to_x(x0 + len), to_x(x0 + len), to_x(x0)],
+				[y_lo, y_lo, y_hi, y_hi]); label = "", linewidth = 0,
+				fillcolor = s[:linecolor], fillalpha = band_alpha)
+		end
 		plot!(pl, [to_x(x0), to_x(x0 + len)], [y, y]; label = "",
 			color = s[:linecolor], ls = s[:linestyle], lw = s[:linewidth])
 		if s[:markershape] != :none
@@ -475,12 +492,20 @@ end
 
 """One setting (home or non-home): the observed degree distribution and the
 three fitted zero-inflated Poisson mixtures, with "(best)" marking the best model.
+With `df_pp` (from `run_conv_pp_summary`), each model's 95% posterior predictive
+band is shaded behind the curves.
 """
-function plot_setting(dd::DegreeDist, dists, i_best::Int64, plot_func!; kwds...)
+function plot_setting(dd::DegreeDist, dists, i_best::Int64, plot_func!;
+	df_pp = nothing, strat = "", kwds...)
 	pl = plot(; kwds...)
 	colors = [7, 6, 13]
 	kwds_obs = (markersize = 2.5, markerstrokewidth = 0.2)
 	kwds_fit = (lw = 1.5, ls = :dash)
+	if !isnothing(df_pp)
+		for (i, m) in enumerate(get_model_names())
+			plot_pp_band!(pl, df_pp, strat, m, plot_func!; color = palette(:default)[colors[i]])
+		end
+	end
 	plot_func!(pl, dd, color = :black, label = "Observed"; kwds_obs...)
 	for (i, (m, dist)) in enumerate(zip(get_model_names(), dists))
 		label = model_abbr[m] * (i == i_best ? " (best)" : "")
@@ -497,12 +522,18 @@ Args:
   refitted `model_ZeroInfConvDist`.
 """
 function plot_conv(dd_all, dists_all, df_grid::DataFrame,
-	plot_func!; kwds...)
+	plot_func!; df_pp = nothing, kwds...)
 	colors = [7, 6, 13]
 	kwds_obs = (markersize = 2.5, markerstrokewidth = 0.0)
 	kwds_fit = (lw = 1.5, ls = :dash)
 
 	pl = plot(; kwds...)
+	if !isnothing(df_pp)
+		for (i, m) in enumerate(get_model_names())
+			plot_pp_band!(pl, df_pp, "all", m, plot_func!; color = palette(:default)[colors[i]])
+		end
+		plot_pp_band!(pl, df_pp, "all", "Convolution", plot_func!; color = colorant"#E69F00")
+	end
 	plot_func!(pl, dd_all, color = :black, label = "Observed"; kwds_obs...)
 	for (i, (m, dist)) in enumerate(zip(get_model_names(), dists_all))
 		plot_func!(pl, dist, color = colors[i], label = model_abbr[m]; kwds_fit...)
@@ -1037,10 +1068,10 @@ end
 
 """
 Note:
-- Data is from `../dt_intermediate_bootstrap/comix2_waic_weights.csv`
+- Data is from `../dt_intermediate_bootstrap/comix2_model_weights_boot.csv`
 """
-function fit_pred_df_sample_size_boot(df_boot, DF)
-	df_boot_tab = unstack(df_boot, :key, :model, :weight_waic)
+function fit_pred_df_sample_size_boot(df_boot, DF; col_weight = :weight_pbma)
+	df_boot_tab = unstack(df_boot, :key, :model, col_weight)
 	df_boot_tab = leftjoin(df_boot_tab,
 		unique(df_boot[:, [:key, :sample_size]]), on = :key)
 
@@ -1053,9 +1084,10 @@ function fit_pred_df_sample_size_boot(df_boot, DF)
 	return df_pred_boot
 end
 
-function plot_sample_size_and_best_model(df_pred, df_mer_nh, df_pred_boot, df_boot)
+function plot_sample_size_and_best_model(df_pred, df_mer_nh, df_pred_boot, df_boot;
+	col_weight = :weight_pbma)
 	xticks_ = ([1, 2, 3, 4, 5], ["10", "100", "1000", "10,000", "100,000"])
-	pl1 = plot(xlabel = "", ylabel = "WAIC weight",
+	pl1 = plot(xlabel = "", ylabel = "Pseudo-BMA+ weight",
 		xticks = xticks_, legend = (0.8, 0.5))
 	colors = [7, 6, 13]
 	colors_reshape = reshape(colors, 1, :)
@@ -1065,14 +1097,15 @@ function plot_sample_size_and_best_model(df_pred, df_mer_nh, df_pred_boot, df_bo
 			label = model_abbr[model_names[i]],
 			color = colors[i], lw = 2.0)
 	end
-	@with df_mer_nh scatter!(pl1, log10.(:n_sample), :weight_waic, group = :model_abbr,
+	scatter!(pl1, log10.(df_mer_nh[:, :n_sample]), df_mer_nh[:, col_weight],
+		group = df_mer_nh[:, :model_abbr],
 		colour = colors_reshape, label = "",
 		markerstrokewidth = 0.4)
 
 	# Ticks at the simulated sample sizes, with thousands separators.
 	ss = sort(unique(df_boot[:, :n_sample]))
 	fmt_ss(n) = replace(string(Int(n)), r"(?<=\d)(?=(\d{3})+$)" => ",")
-	pl2 = plot(xlabel = "sample size", ylabel = "WAIC weight",
+	pl2 = plot(xlabel = "sample size", ylabel = "Pseudo-BMA+ weight",
 		xticks = (log10.(ss), fmt_ss.(ss)), xlim = xlims(pl1), legend = nothing)
 	for i in 1:3
 		model_name = model_names[i]
@@ -1085,12 +1118,12 @@ function plot_sample_size_and_best_model(df_pred, df_mer_nh, df_pred_boot, df_bo
 	for (i, model_name) in enumerate(model_names)
 		df_model = @subset(df_boot, :model .== model_name)
 		offset = (i - 2) * offset_scale
-		scatter!(pl2, log10.(df_model[:, :n_sample]) .+ offset, df_model[:, :weight_waic],
+		scatter!(pl2, log10.(df_model[:, :n_sample]) .+ offset, df_model[:, col_weight],
 			color = colors[i], label = "", alpha = 0.4,
 			markersize = 3, markerstrokewidth = 0.4)
 	end
 
-	plot(pl1, pl2, layout = (2, 1), size = (600, 500))
+	plot(pl1, pl2, layout = (2, 1), size = (600, 500), dpi = 300)
 end
 
 #################################################
@@ -1226,12 +1259,14 @@ function plot_child_panels(df_dds, df_ana, res_EVI)
 	pos = (-0.25, 0.98)
 	annotate!(pl1, pos, text("A", :left, 17, "Helvetica"))
 
-	df_tab = unstack(df_ana, :key, :model, :weight_waic)
+	model_names = get_model_names()
+	df_tab = unstack(df_ana, :key, :model, :weight_pbma)
 	df_tab_cum = create_tab_cum(df_tab, model_names)[[2, 1], :]
 	pl_bar = plot_stacked_bar(df_tab_cum, model_names;
-		legend = (-0.3, -0.40),
+		legend = (-0.42, -0.40),
 		legend_columns = 3,
-		labels = model_abbr |> values |> collect,
+		labels = [model_abbr[m] for m in model_names],
+		legend_in_model_order = true,
 	)
 	ytk = ([2, 1], ["Home", "Non-home"])
 	plot!(pl_bar,
@@ -1248,7 +1283,7 @@ function plot_child_panels(df_dds, df_ana, res_EVI)
 	annotate!(pl_EVI, pos, text("C", :left, 17, "Helvetica"))
 
 	layout = @layout [a{0.6w} [b; c]]
-	return plot(pl1, pl_bar, pl_EVI, layout = layout)
+	return plot(pl1, pl_bar, pl_EVI, layout = layout, dpi = 300)
 end
 
 function prepare_block_degree_dist(df::DataFrame, df_part::DataFrame)::Dict
@@ -1378,23 +1413,23 @@ function create_block_dds(block_res::Dict)
 	return block_dds
 end
 
-function make_waic_bar(strat, block_labels, block_df_ana; legend = true)
+function make_weight_bar(strat, block_labels, block_df_ana; legend = true)
 	block_labels = block_labels[end:-1:begin]
 	ytk_bar     = (1:length(block_labels), block_labels)
 	model_names = get_model_names()
-	labels_abbr = model_abbr |> values |> collect
+	labels_abbr = [model_abbr[m] for m in model_names]
 
 	df_tab_all = DataFrame()
 	for label in block_labels
 		df_strat = @subset(block_df_ana, :key .== strat, :label .== label)
-		df_wide = unstack(df_strat, :key, :model, :weight_waic)
+		df_wide = unstack(df_strat, :key, :model, :weight_pbma)
 		df_wide[!, :key] .= label
 		df_tab_all = vcat(df_tab_all, df_wide; cols = :union)
 	end
 	df_tab_cum = create_tab_cum(df_tab_all, model_names)
 	pl = plot_stacked_bar(df_tab_cum, model_names;
 		labels = labels_abbr, legend_columns = 3,
-		legend = legend,
+		legend = legend, legend_in_model_order = true,
 		right_margin = 0Plots.mm, left_margin = 5Plots.mm,
 		title = "",  #strat == "home" ? "Home" : "Non-home",
 		yticks = ytk_bar)
@@ -1437,10 +1472,15 @@ function plot_block_ana_panels(block_res::Dict, block_df_ana::DataFrame)
 		plot_ccdf!(pl_nhm, block_dds[label]["non-home"]; label = label, ccdf_kwds...)
 	end
 
-	pl_waic_hm  = make_waic_bar("home", block_labels, block_df_ana; legend = (0.1, -0.3))
-	pl_waic_nhm = make_waic_bar("non-home", block_labels, block_df_ana; legend = (0.1, -0.3))
+	pl_waic_hm  = make_weight_bar("home", block_labels, block_df_ana; legend = (0.1, -0.3))
+	pl_waic_nhm = make_weight_bar("non-home", block_labels, block_df_ana; legend = (0.1, -0.3))
 	pl_evi_hm  = make_evi_panel("home", block_labels, res_EVI, "")
 	pl_evi_nhm = make_evi_panel("non-home", block_labels, res_EVI, "")
+	# Same EVI axis for home and non-home, so that the panels are comparable
+	xl_hm, xl_nhm = Plots.xlims(pl_evi_hm), Plots.xlims(pl_evi_nhm)
+	xl_evi = (min(xl_hm[1], xl_nhm[1]), max(xl_hm[2], xl_nhm[2]))
+	plot!(pl_evi_hm, xlims = xl_evi)
+	plot!(pl_evi_nhm, xlims = xl_evi)
 
 	pos = (-0.3, 1.12)
 	fontsize= 16
@@ -1456,4 +1496,180 @@ function plot_block_ana_panels(block_res::Dict, block_df_ana::DataFrame)
 		layout = layout, size = (800, 900), dpi = 300,
 		left_margin = 5Plots.mm, bottom_margin = 5Plots.mm)
 	return pl_block
+end
+
+######################################################
+##### Posterior predictive bands for comix2_conv #####
+######################################################
+
+pp_summary_path() = "../dt_intermediate/CoMix2_conv_pp_summary.jld2"
+
+# k at which the bands are evaluated: every k on the pmf panels (x up to 50) and
+# 200 log-spaced k on the CCDF panels.
+pp_ks_pmf() = collect(0:50)
+pp_ks_ccdf() = unique(round.(Int, 10 .^ range(0, 4, length = 200)))
+
+"""P(Poisson(λ) >= k), the regularised lower incomplete gamma function."""
+pois_ge(k::Int64, λ::Real) = k <= 0 ? 1.0 : (λ <= 0 ? 0.0 : first(gamma_inc(k, λ)))
+
+"""P(X >= k) of a Poisson mixture (without zero inflation), integrating the
+Poisson tail over the mixing distribution of the rate λ. The integration is
+split at λ = k, where the Poisson tail switches from ~0 to ~1."""
+mix_ge(d::NegBin, k::Int64) =
+	k <= 0 ? 1.0 : ccdf(NegativeBinomial(d.k, d.k / (d.m + d.k)), k - 1)
+
+function mix_ge(d::PoissonLogNormal, k::Int64)
+	k <= 0 && return 1.0
+	z0 = clamp((log(k) - d.μ) / d.σ, -11.0, 11.0)
+	f(z) = pdf(Normal(), z) * pois_ge(k, exp(d.μ + d.σ * z))
+	return quadgk(f, -12.0, z0, 12.0; rtol = 1e-10)[1]
+end
+
+function mix_ge(d::PoissonLomax, k::Int64)
+	k <= 0 && return 1.0
+	# Integrated over t = log λ: the power-law tail of the Lomax density becomes
+	# an exponential decay, which quadgk handles far more accurately.
+	g(t) = (λ = exp(t); d.α / d.θ * (1 + λ / d.θ)^(-(d.α + 1)) * λ * pois_ge(k, λ))
+	# The density decays as a power law only beyond λ ~ θ, so the upper limit
+	# must clear both k and θ (θ is in the hundreds for the home fit).
+	t0 = log(k)
+	t_end = max(t0, log(d.θ)) + 2 + 60 / d.α
+	return quadgk(g, -40.0, t0 - 2, t0, t0 + 2, t_end; rtol = 1e-10)[1]
+end
+
+"""P(X >= k) of a zero-inflated mixture for each k in `ks`."""
+zi_ge(d::ZeroInfDist, ks) = [k <= 0 ? 1.0 : (1 - d.π0) * mix_ge(d.d, k) for k in ks]
+
+"""Model pmf on `ks_pmf` and zero-truncated CCDF P(X >= k | X >= 1) on `ks_ccdf`,
+from a function `S(k)` giving P(X >= k)."""
+function pmf_ccdf_from_ge(S::Function, ks_pmf, ks_ccdf)
+	pmf = [S(k) - S(k + 1) for k in ks_pmf]
+	ccdf_ = [S(k) / S(1) for k in ks_ccdf]
+	return max.(pmf, 0.0), clamp.(ccdf_, 0.0, 1.0)
+end
+
+"""Marginal model: pmf and zero-truncated CCDF of one posterior draw."""
+function pp_model_curves(d::ZeroInfDist, ks_pmf, ks_ccdf)
+	ks = sort(unique(vcat(ks_pmf, ks_pmf .+ 1, ks_ccdf, 1)))
+	dict = Dict(zip(ks, zi_ge(d, ks)))
+	return pmf_ccdf_from_ge(k -> dict[k], ks_pmf, ks_ccdf)
+end
+
+"""Convolution of a home and a non-home draw, with the home part truncated at
+`k_h_max` as in `ZeroInfConvolutedDist`."""
+function pp_model_curves(d_hm::ZeroInfDist, d_nhm::ZeroInfDist, k_h_max::Int64,
+	ks_pmf, ks_ccdf)
+	S_h = zi_ge(d_hm, 0:(k_h_max+1))
+	p_h = S_h[1:end-1] .- S_h[2:end]           # P(home = i), i = 0..k_h_max
+	ks = sort(unique(vcat(ks_pmf, ks_pmf .+ 1, ks_ccdf, 1)))
+	ms = sort(unique([k - i for k in ks for i in 0:k_h_max if k - i >= 1]))
+	S_n = Dict(zip(ms, zi_ge(d_nhm, ms)))
+	S_nhm(m) = m <= 0 ? 1.0 : S_n[m]
+	S_all(k) = sum(p_h[i+1] * S_nhm(k - i) for i in 0:k_h_max)
+	return pmf_ccdf_from_ge(S_all, ks_pmf, ks_ccdf)
+end
+
+"""Quantiles `qs` of the posterior predictive proportion, a mixture over draws
+of Beta(n p, n (1 - p)). This is a continuous approximation to the binomial
+sampling noise of a survey of `n` respondents (same mean and, up to n/(n+1),
+the same variance), so the band is smooth instead of jumping between 0, 1/n,
+2/n, .... Solved by bisection on log10 of the proportion."""
+function beta_mix_quantiles(ps::AbstractVector, n::Int64; qs = (0.025, 0.975))
+	ps = filter(isfinite, ps)
+	F(y) = mean(p <= 0 ? 1.0 : p >= 1 ? 0.0 : cdf(Beta(n * p, n * (1 - p)), y) for p in ps)
+	map(qs) do q
+		lo, hi = -15.0, 0.0
+		F(10^lo) >= q && return 0.0
+		for _ in 1:50
+			mid = (lo + hi) / 2
+			F(10^mid) < q ? (lo = mid) : (hi = mid)
+		end
+		10^((lo + hi) / 2)
+	end
+end
+
+"""Bands from `curve(j)` (pmf, ccdf of draw j) over `inds`: pmf with all `n`
+respondents, zero-truncated CCDF with the `n_pos` respondents who report >= 1."""
+function pp_bands(curve::Function, inds, n::Int64, n_pos::Int64)::DataFrame
+	ks_pmf, ks_ccdf = pp_ks_pmf(), pp_ks_ccdf()
+	cs = Vector{Any}(undef, length(inds))
+	Threads.@threads for j in eachindex(inds)
+		cs[j] = curve(inds[j])
+	end
+	P = reduce(vcat, [c[1]' for c in cs])
+	C = reduce(vcat, [c[2]' for c in cs])
+	out = DataFrame[]
+	for (fn, M, ks, nn) in (("pmf", P, ks_pmf, n), ("ccdf", C, ks_ccdf, n_pos))
+		qs = Vector{Tuple{Float64, Float64}}(undef, length(ks))
+		Threads.@threads for c in eachindex(ks)
+			qs[c] = Tuple(beta_mix_quantiles(view(M, :, c), nn))
+		end
+		push!(out, DataFrame(fn = fn, k = ks, l = first.(qs), u = last.(qs)))
+	end
+	return vcat(out...)
+end
+
+"""95% posterior predictive bands for every fitted curve in `comix2_conv.png`:
+the three models for home, non-home and all contacts, and the no-fit
+convolution (each posterior draw of the best home model, ZInf-PLN, paired
+index-wise with a draw of the best non-home model, ZInf-PLomax, as in
+`summarise_conv_nofit`). Each band is for a survey with the observed number of
+respondents of that setting.
+
+Args:
+- `thin`: use every `thin`-th posterior draw. The band is a mixture over draws,
+  so 400 draws (thin = 5) already give smooth, stable quantiles.
+"""
+function run_conv_pp_summary(; thin::Int64 = 5, save::Bool = true)::DataFrame
+	dd_all, dd_hm, dd_nhm = get_comix2_dd_all_hm_nhm()
+	model_names = get_model_names()
+	res = load("../dt_intermediate/CoMix2_chns.jld2")["result"]
+	res_all = load("../dt_intermediate/CoMix2_all_chns.jld2")["res"]["chns_all"]
+	chns = Dict("home" => res["chns_home"], "non-home" => res["chns_non-home"],
+		"all" => res_all)
+	dds = Dict("home" => dd_hm, "non-home" => dd_nhm, "all" => dd_all)
+	n_of(dd) = sum(dd.y)
+	n_pos_of(dd) = sum(dd.y[dd.x .>= 1])
+	ks_pmf, ks_ccdf = pp_ks_pmf(), pp_ks_ccdf()
+
+	dfs = DataFrame[]
+	for strat in ["home", "non-home", "all"], m in model_names
+		dists = get_vec_ZeroInfDist_from_chn(chns[strat][m], m)
+		df = pp_bands(j -> pp_model_curves(dists[j], ks_pmf, ks_ccdf),
+			1:thin:length(dists), n_of(dds[strat]), n_pos_of(dds[strat]))
+		df[!, :strat] .= strat
+		df[!, :model] .= m
+		push!(dfs, df)
+		println("Done: $strat, $m")
+	end
+
+	d_hm = get_vec_ZeroInfDist_from_chn(chns["home"][model_names[2]], model_names[2])
+	d_nhm = get_vec_ZeroInfDist_from_chn(chns["non-home"][model_names[3]], model_names[3])
+	k_h_max = maximum(dd_hm)
+	n_draw = minimum((length(d_hm), length(d_nhm)))
+	df = pp_bands(j -> pp_model_curves(d_hm[j], d_nhm[j], k_h_max, ks_pmf, ks_ccdf),
+		1:thin:n_draw, n_of(dd_all), n_pos_of(dd_all))
+	df[!, :strat] .= "all"
+	df[!, :model] .= "Convolution"
+	push!(dfs, df)
+
+	df_pp = vcat(dfs...)
+	if save == true
+		jldsave(pp_summary_path(); result = df_pp)
+		println("Saved: ", pp_summary_path())
+	end
+	return df_pp
+end
+
+"""Shade the 95% posterior predictive band of one curve on a pmf or CCDF panel.
+Proportions of 0 (or below `10^y_floor`) are drawn at `y_floor`, below the axis.
+"""
+function plot_pp_band!(pl::Plots.Plot, df_pp::DataFrame, strat::String, model::String,
+	plot_func!; color, fillalpha = 0.15, y_floor = -10.0)
+	fn = nameof(plot_func!) == :plot_ccdf! ? "ccdf" : "pmf"
+	df = @subset(df_pp, :strat .== strat, :model .== model, :fn .== fn)
+	lg(v) = [y > 10^y_floor ? log10(y) : y_floor for y in v]
+	plot!(pl, df[:, :k], lg(df[:, :l]); fillrange = lg(df[:, :u]),
+		fillalpha = fillalpha, fillcolor = color, lw = 0, linealpha = 0, label = "")
+	return pl
 end
